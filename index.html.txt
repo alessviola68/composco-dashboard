@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>COMPOSCO Monitor</title>
+
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+
+  <style>
+    :root{
+      --bg:#0b0f14;
+      --card:rgba(255,255,255,.06);
+      --border:rgba(255,255,255,.10);
+      --text:#e8eef6;
+      --muted:rgba(232,238,246,.72);
+      --grid:rgba(255,255,255,.06);
+      --shadow:rgba(0,0,0,.25);
+    }
+    *{ box-sizing:border-box; }
+    body{
+      margin:0;
+      font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;
+      background:var(--bg);
+      color:var(--text);
+    }
+    header{
+      padding:18px 16px;
+      border-bottom:1px solid rgba(255,255,255,.08);
+    }
+    header h1{
+      margin:0;
+      font-size:18px;
+      letter-spacing:.4px;
+      font-weight:650;
+    }
+    header p{
+      margin:6px 0 0 0;
+      color:var(--muted);
+      font-size:12px;
+    }
+    .wrap{
+      padding:16px;
+      display:grid;
+      gap:12px;
+      max-width:780px;
+      margin:0 auto;
+    }
+    .card{
+      background:var(--card);
+      border:1px solid var(--border);
+      border-radius:14px;
+      padding:14px;
+      box-shadow:0 10px 30px var(--shadow);
+    }
+    .row{
+      display:flex;
+      align-items:center;
+      justify-content:space-between;
+      gap:10px;
+      flex-wrap:wrap;
+    }
+    .grid{
+      display:grid;
+      grid-template-columns:1fr 1fr;
+      gap:12px;
+    }
+    .label{ color:var(--muted); font-size:12px; }
+    .value{ font-size:32px; margin-top:6px; font-weight:700; letter-spacing:.2px;}
+    .sub{ color:var(--muted); font-size:12px; margin-top:8px; }
+    .status{
+      display:inline-block;
+      padding:6px 10px;
+      border-radius:999px;
+      font-size:12px;
+      border:1px solid rgba(255,255,255,.12);
+      background:rgba(255,255,255,.06);
+      white-space:nowrap;
+    }
+    .pill{
+      display:inline-flex;
+      align-items:center;
+      gap:8px;
+      padding:8px 10px;
+      border-radius:12px;
+      border:1px solid rgba(255,255,255,.10);
+      background:rgba(255,255,255,.05);
+      color:var(--muted);
+      font-size:12px;
+    }
+    .dot{
+      width:8px;height:8px;border-radius:999px;background:#999;
+      box-shadow:0 0 0 3px rgba(255,255,255,.04);
+    }
+    canvas{ width:100% !important; height:280px !important; }
+    .muted{ color:var(--muted); font-size:12px; }
+    .actions{ display:flex; gap:8px; flex-wrap:wrap; }
+    button{
+      border:1px solid rgba(255,255,255,.14);
+      background:rgba(255,255,255,.06);
+      color:var(--text);
+      padding:10px 12px;
+      border-radius:12px;
+      cursor:pointer;
+      font-size:13px;
+    }
+    button:hover{ background:rgba(255,255,255,.10); }
+
+    @media (max-width: 520px){
+      .grid{ grid-template-columns:1fr; }
+      canvas{ height:240px !important; }
+    }
+  </style>
+</head>
+
+<body>
+<header>
+  <h1>COMPOSCO Monitor</h1>
+  <p>Dernières mesures du composteur (ESP32 → ThingSpeak)</p>
+</header>
+
+<div class="wrap">
+  <div class="card row">
+    <div>
+      <div class="label">Dernière mise à jour</div>
+      <div id="lastTime" class="sub">—</div>
+    </div>
+
+    <div class="actions">
+      <span class="pill"><span id="netDot" class="dot"></span><span id="netText">Chargement…</span></span>
+      <span id="status" class="status">—</span>
+      <button id="refreshBtn" type="button">Rafraîchir</button>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <div class="label">Température</div>
+      <div id="temp" class="value">—</div>
+      <div class="sub">Field 1</div>
+    </div>
+    <div class="card">
+      <div class="label">Humidité</div>
+      <div id="hum" class="value">—</div>
+      <div class="sub">Field 2</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <div>
+        <div class="label">Historique</div>
+        <div class="sub">Derniers points disponibles (selon ta fréquence d’envoi)</div>
+      </div>
+      <div class="muted">Refresh auto: 20 s</div>
+    </div>
+    <canvas id="chart"></canvas>
+  </div>
+
+  <div class="muted">
+    Astuce iPhone : Safari → Partager → <b>Sur l’écran d’accueil</b>.
+  </div>
+</div>
+
+<script>
+  // ====== ThingSpeak (PUBLIC) ======
+  const CHANNEL_ID = "3250635";
+  // =================================
+
+  // Seuils simples (tu ajusteras)
+  const MAX_RH = 75, MIN_RH = 45, MAX_T = 28, MIN_T = 16;
+
+  // Combien de points on récupère
+  const RESULTS = 200;
+
+  // Refresh UI
+  const REFRESH_MS = 20000;
+
+  function computeStatus(t, h) {
+    if (t > MAX_T) return { txt: "Trop chaud", ok:false };
+    if (h > MAX_RH) return { txt: "Trop humide", ok:false };
+    if (t < MIN_T) return { txt: "Trop froid", ok:false };
+    if (h < MIN_RH) return { txt: "Trop sec", ok:false };
+    return { txt: "OK", ok:true };
+  }
+
+  function setNetState(ok, msg){
+    const dot = document.getElementById("netDot");
+    const text = document.getElementById("netText");
+    dot.style.background = ok ? "#7dffbe" : "#ffb37d";
+    text.textContent = msg;
+  }
+
+  async function loadData() {
+    // Public channel => PAS de clé nécessaire :contentReference[oaicite:4]{index=4}
+    const url = `https://api.thingspeak.com/channels/${CHANNEL_ID}/feeds.json?results=${RESULTS}`;
+    const res = await fetch(url, { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+
+    const feeds = (data.feeds || [])
+      .filter(f => f.field1 !== null && f.field2 !== null)
+      .map(f => ({
+        t: parseFloat(f.field1),
+        h: parseFloat(f.field2),
+        at: f.created_at
+      }))
+      .filter(x => Number.isFinite(x.t) && Number.isFinite(x.h));
+
+    if (!feeds.length) throw new Error("Aucune donnée dans le feed");
+    return feeds;
+  }
+
+  let chart;
+
+  function renderChart(feeds){
+    const labels = feeds.map(f => {
+      const d = new Date(f.at);
+      return d.toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"});
+    });
+
+    const temp = feeds.map(f => f.t);
+    const hum  = feeds.map(f => f.h);
+
+    const ctx = document.getElementById("chart").getContext("2d");
+    if (chart) chart.destroy();
+
+    chart = new Chart(ctx, {
+      type: "line",
+      data: {
+        labels,
+        datasets: [
+          { label: "Temp (°C)", data: temp, tension: 0.25 },
+          { label: "Hum (%)", data: hum, tension: 0.25 }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: "index", intersect: false },
+        plugins: { legend: { labels: { color: "#e8eef6" } } },
+        scales: {
+          x: {
+            ticks: { color: "rgba(232,238,246,.7)", maxRotation: 0, autoSkip: true },
+            grid: { color: "rgba(255,255,255,.06)" }
+          },
+          y: {
+            ticks: { color: "rgba(232,238,246,.7)" },
+            grid: { color: "rgba(255,255,255,.06)" }
+          }
+        }
+      }
+    });
+  }
+
+  async function render(){
+    try{
+      setNetState(true, "Chargement…");
+      const feeds = await loadData();
+
+      const last = feeds[feeds.length - 1];
+      const t = last.t;
+      const h = last.h;
+      const time = new Date(last.at);
+
+      document.getElementById("temp").textContent = `${t.toFixed(1)} °C`;
+      document.getElementById("hum").textContent  = `${h.toFixed(1)} %`;
+      document.getElementById("lastTime").textContent = time.toLocaleString();
+
+      const st = computeStatus(t, h);
+      const statusEl = document.getElementById("status");
+      statusEl.textContent = st.txt;
+      statusEl.style.background = st.ok ? "rgba(120,255,190,.12)" : "rgba(255,170,120,.12)";
+
+      setNetState(true, "En ligne");
+      renderChart(feeds);
+    } catch(e){
+      console.error(e);
+      setNetState(false, "Erreur données");
+      document.getElementById("status").textContent = "OFFLINE";
+      document.getElementById("status").style.background = "rgba(255,170,120,.12)";
+    }
+  }
+
+  document.getElementById("refreshBtn").addEventListener("click", render);
+
+  render();
+  setInterval(render, REFRESH_MS);
+</script>
+</body>
+</html>
